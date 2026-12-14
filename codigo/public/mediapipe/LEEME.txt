@@ -1,0 +1,1 @@
+Los archivos de MediaPipe Hands (Apache-2.0) se copian desde el paquete npm @mediapipe/hands 0.4.1675469240; la copia publicada está en ../../mediapipe/.

@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Visor DWG · Gestos</title>
+<meta name="claude:search" content="Visor de planos DWG y DXF que funciona en el navegador, también en el celular. Se abre un archivo de AutoCAD desde el dispositivo o arrastrándolo, y se navega con zoom, desplazamiento y control de capas. Interfaz oscura tipo mesa de dibujo con el plano a pantalla completa.">
+<meta name="theme-color" content="#14181d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<style>
+/* VOICE: herramienta de obra, sobria y directa
+   IDEA: la mesa de dibujo nocturna de AutoCAD: fondo oscuro, el plano manda
+   PICTURE: el propio plano a pantalla completa; en vacío, un plano tenue de ejemplo dibujado en SVG
+   COLOUR and TYPE: grafito #14181d, línea cian #5cc8ff, acento amarillo obra #ffc531; Archivo + Inter
+   LAYOUT: barra superior delgada, lienzo a toda pantalla, panel de bienvenida centrado */
+:root{color-scheme:dark;--bg:#14181d;--bar:#1c2229;--ink:#e8edf2;--mute:#93a1ae;--line:#5cc8ff;--acc:#ffc531;--edge:#2b333c}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{position:fixed;inset:0 0 auto 0;height:52px;display:flex;align-items:center;gap:10px;padding:0 max(12px,env(safe-area-inset-left));background:var(--bar);border-bottom:1px solid var(--edge);z-index:950}
+.logo{display:flex;align-items:center;gap:8px;font:800 17px/1 Archivo,Inter,sans-serif;letter-spacing:.01em;white-space:nowrap}
+.logo svg{width:24px;height:24px}
+.name{flex:1;color:var(--mute);font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btn{appearance:none;border:0;border-radius:8px;min-height:40px;padding:0 16px;font:600 15px Inter,system-ui,sans-serif;cursor:pointer;background:var(--acc);color:#1a1400;white-space:nowrap}
+.btn:focus-visible{outline:3px solid var(--line);outline-offset:2px}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--edge)}
+#stage{position:fixed;inset:52px 0 0 0}
+#viewer{position:absolute;inset:0}
+</style>
+<header class="top">
+  <div class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#5cc8ff" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 3v18M14 14l4 4M14 18l4-4" stroke-linecap="round"/></svg><span class="t">Visor DWG · Gestos</span></div>
+  <div class="name" id="fname"></div>
+  <button class="btn ghost" id="manoBtn" hidden aria-pressed="false" title="Mover el plano con la mano frente a la cámara">✋</button>
+  <button class="btn ghost" id="drawBtn" hidden aria-pressed="false" aria-controls="drawBar">Dibujar</button>
+  <button class="btn ghost" id="setBtn" hidden aria-haspopup="dialog" aria-controls="panel">Unidades y snaps</button>
+  <button class="btn ghost" id="openTop" hidden>Mis planos</button>
+</header>
+
+
+<style>
+#drawBtn.on,#manoBtn.on{background:var(--acc);color:#1a1400;border-color:var(--acc)}
+#manoBtn{font-size:18px;padding:0 12px}
+.manoCam{position:fixed;left:12px;bottom:96px;z-index:930;width:150px;border-radius:12px;overflow:hidden;background:#0b0e12;border:1px solid var(--edge);box-shadow:0 6px 24px rgba(0,0,0,.45)}
+.manoCam .vid{position:relative;aspect-ratio:4/3}
+.manoCam video{width:100%;height:100%;object-fit:cover;transform:scaleX(-1);display:block;opacity:.75}
+.manoCam canvas{position:absolute;inset:0;width:100%;height:100%}
+.manoEstado{font:600 11px Inter,system-ui,sans-serif;color:var(--mute);padding:4px 8px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.manoEstado.ok{color:var(--acc)}.manoEstado.error{color:#ff7b7b}
+.drawbar{position:fixed;top:52px;left:0;right:0;z-index:940;display:grid;grid-template-columns:minmax(0,1fr) auto;background:#1c2229f5;border-bottom:1px solid var(--edge)}
+.drawbar[hidden]{display:none}
+.drawbar .scroller{display:flex;gap:6px;overflow-x:auto;padding:6px 6px 6px max(8px,env(safe-area-inset-left));scrollbar-width:thin}
+.drawbar .grp{display:flex;gap:2px;padding-right:6px;border-right:1px solid var(--edge);flex:none}
+.drawbar .grp:last-child{border-right:0}
+.drawbar .pinned{display:flex;align-items:center;gap:4px;padding:6px max(8px,env(safe-area-inset-right)) 6px 8px;border-left:1px solid var(--edge);box-shadow:-10px 0 12px -8px #000a}
+.tool{appearance:none;border:0;background:transparent;color:var(--ink);border-radius:8px;min-width:52px;min-height:48px;padding:4px 6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font:500 11px/1.1 Inter,system-ui,sans-serif;cursor:pointer;flex:none}
+.tool svg,.savebtn svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.tool:hover{background:#2a323b}
+.tool.on{background:var(--acc);color:#1a1400}
+.tool:focus-visible,.savebtn:focus-visible,.wbtn:focus-visible,.sw:focus-visible{outline:2px solid var(--line);outline-offset:1px}
+.savebtn{position:relative;appearance:none;border:0;border-radius:10px;min-height:48px;padding:0 14px;display:flex;align-items:center;gap:8px;background:var(--acc);color:#1a1400;font:700 15px Inter,system-ui,sans-serif;cursor:pointer}
+.savebtn.dirty::after{content:'';position:absolute;top:-4px;right:-4px;width:12px;height:12px;border-radius:50%;background:#ff3b30;border:2px solid #1c2229}
+.penrow{grid-column:1/-1;display:flex;align-items:center;gap:14px;overflow-x:auto;padding:6px max(8px,env(safe-area-inset-left));border-top:1px solid var(--edge)}
+.penrow[hidden]{display:none}
+.widths,.colors{display:flex;align-items:center;gap:4px;flex:none}
+.wbtn{appearance:none;border:1px solid transparent;background:transparent;color:var(--ink);border-radius:8px;min-width:52px;min-height:44px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;font:500 11px Inter,sans-serif;cursor:pointer}
+.wbtn i{display:block;border-radius:50%;background:currentColor}
+.wbtn.on{border-color:var(--acc);color:var(--acc)}
+.sw{appearance:none;width:30px;height:30px;border-radius:50%;border:2px solid #0006;background:var(--c);margin:0 2px;cursor:pointer;flex:none;position:relative;overflow:hidden;display:inline-block}
+.sw.on{outline:2px solid var(--ink);outline-offset:2px}
+.sw.custom{background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red)}
+.sw.custom input{position:absolute;inset:-6px;width:calc(100% + 12px);height:calc(100% + 12px);opacity:0;cursor:pointer;border:0;padding:0}
+.drawbar .msg{grid-column:1/-1;font-size:13px;color:var(--mute);padding:0 10px 6px}
+.drawbar .msg:empty{display:none}
+.linkbtn{appearance:none;border:0;background:none;color:var(--line);font:600 13px Inter,sans-serif;text-decoration:underline;cursor:pointer;padding:6px 0}
+.ink{position:absolute;inset:0;width:100%;height:100%;z-index:50;touch-action:none;cursor:crosshair}
+@media(max-width:600px){.logo span.t{display:none}#setBtn,#drawBtn,#openTop{padding:0 10px;font-size:14px}}
+</style>
+<nav class="drawbar" id="drawBar" hidden aria-label="Herramientas de dibujo"></nav>
+<style>
+.ml-ccl-overlay{display:none!important}
+.carga{position:fixed;inset:52px 0 0 0;z-index:945;display:grid;place-items:center;background:rgba(20,24,29,.72);backdrop-filter:blur(2px)}
+.carga .box{width:min(320px,82vw);padding:22px 22px 18px;border-radius:14px;background:var(--bar);border:1px solid var(--edge);box-shadow:0 10px 40px rgba(0,0,0,.45);text-align:center}
+.carga .pct{font:700 40px/1 Inter,system-ui,sans-serif;color:var(--acc);font-variant-numeric:tabular-nums}
+.carga .bar{height:8px;margin:14px 0 10px;border-radius:99px;background:#2b333c;overflow:hidden}
+.carga .bar>i{display:block;height:100%;width:0;border-radius:99px;background:var(--acc);transition:width .25s ease}
+.carga .etapa{font:500 14px Inter,system-ui,sans-serif;color:var(--mute)}
+.carga .nom{font:600 13px Inter,system-ui,sans-serif;color:var(--ink);margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.welcome{position:absolute;inset:0;overflow:auto;padding:24px max(16px,4vw) 40px;z-index:900;background:radial-gradient(120% 90% at 50% 20%,#1a2027 0%,var(--bg) 70%);display:flex;flex-direction:column;align-items:center}
+.welcome>.card{margin-block:auto}
+.welcome.has-lib>.card{margin-block:8px 0}
+.welcome.drag{outline:3px dashed var(--acc);outline-offset:-14px}
+.card{width:min(520px,100%);text-align:center}
+.card svg.plano{width:min(300px,70vw);height:auto;display:block;margin:0 auto 18px}
+.card h1{font:800 clamp(28px,6vw,40px)/1.05 Archivo,Inter,sans-serif;margin:0 0 10px;text-wrap:balance}
+.card p{color:var(--mute);margin:0 auto 22px;max-width:40ch}
+.card .btn{min-height:52px;font-size:17px;padding:0 28px;margin:4px}
+.hint{font-size:13px;color:var(--mute);margin-top:14px}
+.welcome.has-lib .card svg.plano,.welcome.has-lib .card p.lead{display:none}
+.welcome.has-lib .card h1{font-size:clamp(24px,5vw,32px)}
+.lib{width:min(1180px,100%);margin-top:30px}
+.lib[hidden]{display:none}
+.lib-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;border-bottom:1px solid var(--edge);padding-bottom:10px;margin-bottom:16px}
+.lib-head h2{font:700 20px/1.2 Archivo,Inter,sans-serif;margin:0}
+.lib-head span{font-size:13px;color:var(--mute)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr));gap:16px}
+.plan{position:relative;background:var(--bar);border:1px solid var(--edge);border-radius:12px;overflow:hidden;display:flex;flex-direction:column}
+.plan button.open{all:unset;cursor:pointer;display:block}
+.plan button.open:focus-visible{outline:3px solid var(--line);outline-offset:-3px}
+.thumb{aspect-ratio:4/3;background:#0c0f12;display:grid;place-items:center;border-bottom:1px solid var(--edge)}
+.thumb img{width:100%;height:100%;object-fit:contain;display:block}
+.thumb svg{width:56px;height:56px;opacity:.5}
+.meta{padding:10px 12px 12px}
+.meta b{display:block;font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.meta small{display:block;font-size:13px;color:var(--mute);margin-top:2px}
+.del{position:absolute;top:8px;right:8px;appearance:none;border:0;border-radius:8px;min-height:36px;min-width:36px;padding:0 10px;background:#14181dcc;color:var(--ink);font:600 13px Inter,sans-serif;cursor:pointer;backdrop-filter:blur(4px)}
+.del.confirm{background:#c8382b;color:#fff}
+.lib-note{font-size:13px;color:var(--mute);margin-top:18px;max-width:70ch}
+
+.err{margin-top:16px;color:#ffb4a8;font-size:15px}
+</style>
+<main id="stage">
+  <div id="viewer"></div>
+  <section class="welcome" id="welcome">
+    <div class="card">
+      <svg class="plano" viewBox="0 0 300 200" fill="none" stroke="#5cc8ff" stroke-width="1.4" aria-hidden="true">
+        <g opacity=".35" stroke-dasharray="6 4"><path d="M20 40H280M20 100H280M20 160H280M60 10V190M150 10V190M240 10V190"/></g>
+        <path d="M60 40H240V160H60Z" stroke-width="2.4"/>
+        <path d="M150 40V100H240M60 100H110M130 100H150"/>
+        <g fill="#5cc8ff" stroke="none"><rect x="55" y="35" width="10" height="10"/><rect x="145" y="35" width="10" height="10"/><rect x="235" y="35" width="10" height="10"/><rect x="55" y="155" width="10" height="10"/><rect x="145" y="155" width="10" height="10"/><rect x="235" y="155" width="10" height="10"/><rect x="55" y="95" width="10" height="10"/><rect x="235" y="95" width="10" height="10"/></g>
+        <path d="M110 100A20 20 0 0 1 130 80" stroke="#ffc531"/>
+        <path d="M60 180H240M60 176V184M240 176V184" stroke="#ffc531"/>
+      </svg>
+      <h1>Abre tus planos de AutoCAD</h1>
+      <p class="lead">DWG o DXF, en el computador o en el celular. El archivo se lee aquí mismo, en tu navegador: no se sube a ningún servidor.</p>
+      <button class="btn" id="openBtn">Abrir plano</button>
+      <button class="btn ghost" id="backBtn" hidden>Volver al plano</button>
+      <div class="hint">o arrástralo a esta ventana</div>
+      <div class="err" id="err" role="alert"></div>
+    </div>
+    <div class="lib" id="lib" hidden>
+      <div class="lib-head"><h2>Tus planos</h2><span id="libCount"></span></div>
+      <div class="grid" id="grid"></div>
+      <p class="lib-note" id="libNote">Los planos se guardan solo en este dispositivo, dentro del navegador. No se suben a internet ni aparecen en tus otros equipos. En iPhone, agrega el visor a la pantalla de inicio (Compartir → Agregar a inicio): así Safari no borra los planos guardados si pasas varias semanas sin abrirlo.</p>
+    </div>
+  </section>
+</main>
+
+<style>
+.panel{position:fixed;top:60px;right:max(12px,env(safe-area-inset-right));width:min(340px,calc(100vw - 24px));max-height:calc(100dvh - 76px);overflow:auto;background:var(--bar);border:1px solid var(--edge);border-radius:12px;padding:18px;z-index:960;box-shadow:0 12px 40px #0008}
+.panel h2{font:700 17px/1.2 Archivo,Inter,sans-serif;margin:0 0 4px}
+.panel h3{font:600 14px Inter,sans-serif;margin:18px 0 8px;color:var(--mute)}
+.panel select{width:100%;min-height:44px;font:16px Inter,sans-serif;background:var(--bg);color:var(--ink);border:1px solid var(--edge);border-radius:8px;padding:0 10px}
+.panel .note{font-size:13px;color:var(--mute);margin:8px 0 0}
+.panel .note b{color:var(--acc);font-weight:600}
+.snaps{display:grid;grid-template-columns:1fr 1fr;gap:4px 10px}
+.snaps label{display:flex;align-items:center;gap:10px;min-height:44px;font-size:15px;cursor:pointer}
+.snaps input{width:22px;height:22px;accent-color:var(--acc)}
+.snaps label.hi{color:var(--acc);font-weight:600}
+.panel .row{display:flex;justify-content:flex-end;margin-top:14px}
+@media(max-width:600px){#setBtn{padding:0 10px;font-size:14px}.name{display:none}}
+</style>
+<section class="panel" id="panel" role="dialog" aria-label="Unidades y snaps" hidden>
+  <h2>Unidades y snaps</h2>
+  <h3>¿En qué unidad está dibujado el plano?</h3>
+  <select id="unitSel">
+    <option value="">Según el archivo</option>
+    <option value="6">Metros (m)</option>
+    <option value="5">Centímetros (cm)</option>
+    <option value="4">Milímetros (mm)</option>
+    <option value="1">Pulgadas (in)</option>
+    <option value="2">Pies (ft)</option>
+  </select>
+  <p class="note" id="unitNote"></p>
+  <h3>Snaps al medir</h3>
+  <div class="snaps" id="snaps"></div>
+  <p class="note">Perpendicular: marca el primer punto y acerca el dedo a una línea; el segundo punto cae en el pie de la perpendicular, como en AutoCAD. Si "Cercano" está activo, el perpendicular tiene prioridad.</p>
+  <h3>Área de toque</h3>
+  <select id="toqueSel">
+    <option value="1">Normal</option>
+    <option value="2">Grande · recomendado en celular</option>
+    <option value="3">Muy grande</option>
+  </select>
+  <p class="note">Qué tan cerca de una línea basta tocar para seleccionarla o para que el snap la encuentre. Más grande = más fácil de atinar con el dedo.</p>
+  <h3>Mover con la mano (cámara)</h3>
+  <div class="snaps"><label><input type="checkbox" id="manoInv">Invertir la dirección</label></div>
+  <p class="note">Con el botón ✋ de arriba se activa la cámara frontal. Mano abierta: el plano se mueve al lado contrario de la mano. Mano cerrada: pausa, para volver a empezar. La imagen no sale del celular.</p>
+  <h3>Lector de archivos DWG</h3>
+  <select id="motorSel">
+    <option value="rust">Rápido (Rust) · recomendado</option>
+    <option value="libredwg">Clásico (LibreDWG)</option>
+  </select>
+  <p class="note" id="motorNote">Si un plano no abre bien con el lector rápido, el visor usa el clásico automáticamente. El cambio se aplica al abrir el siguiente plano.</p>
+  <div class="row"><button class="btn" id="closePanel">Listo</button></div>
+</section>
+<div class="carga" id="carga" hidden><div class="box">
+  <div class="pct" id="cargaPct">0 %</div>
+  <div class="bar"><i id="cargaBar"></i></div>
+  <div class="etapa" id="cargaEtapa">Leyendo el archivo…</div>
+  <div class="nom" id="cargaNom"></div>
+</div></div>
+<div class="manoCam" id="manoCam" hidden><div class="vid"><video id="manoVideo" playsinline muted></video><canvas id="manoDibujo"></canvas></div><div class="manoEstado" id="manoEstado"></div></div>
+<input type="file" id="file" accept=".dwg,.dxf" hidden>
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>
