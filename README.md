@@ -112,6 +112,8 @@ Con el botón ✋ de la barra superior se activa la cámara frontal mientras hay
 - **Mano abierta:** el plano se mueve al lado contrario de la mano (la mano va a la izquierda, el plano va a la
   derecha; la mano sube, el plano baja).
 - **Mano cerrada o fuera de cámara:** pausa. Sirve para recoger la mano y volver a empezar.
+- **Pulgar con índice juntos (pinza):** acercar (zoom in) mientras se mantiene.
+- **Pulgar con medio juntos (pinza):** alejar (zoom out) mientras se mantiene.
 - En *Unidades y snaps* se puede invertir la dirección.
 - El reconocimiento corre en el propio celular (MediaPipe Hands, Apache-2.0); la imagen no se envía a ningún lado.
 

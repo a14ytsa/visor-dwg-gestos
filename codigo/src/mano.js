@@ -2,19 +2,24 @@
 // - Mano abierta: el plano se desplaza en sentido contrario al movimiento de la mano
 //   (la mano va a la izquierda -> el plano va a la derecha; la mano sube -> el plano baja).
 // - Mano cerrada o sin mano: pausa (sirve para "recoger" la mano y volver a empezar, como levantar el ratón).
+// - Pinza pulgar + índice: acercar (zoom in) mientras se mantiene. Pinza pulgar + medio: alejar (zoom out).
 // La cámara solo está encendida mientras hay un plano abierto en pantalla y la opción está activa.
-import { AcGePoint2d } from '@mlightcad/data-model'
+import { AcGePoint2d, AcGeBox2d } from '@mlightcad/data-model'
 
 const BASE = new URL('mediapipe/', document.baseURI).href
 const GANANCIA = 1.6          // recorrer todo el ancho de la cámara mueve 1,6 veces el ancho visible del plano
 const ZONA_MUERTA = 0.003     // movimientos menores (temblor de la mano) no mueven el plano
 const SUAVIZADO = 0.45        // 0 = sin suavizar, 1 = muy suave
+const PINZA_CERRAR = 0.28     // pulgar y otro dedo "se tocan" si su distancia es menor que esto (relativo al tamaño de la mano)
+const PINZA_ABRIR = 0.40      // y se separan cuando supera esto (histéresis para que no parpadee)
+const VELOCIDAD_ZOOM = 2.2    // mientras se mantiene la pinza, el zoom cambia 2,2 veces por segundo
 
 export function initMano ({ $, getManager, store }) {
   const btn = $('manoBtn'), caja = $('manoCam'), video = $('manoVideo'), lienzo = $('manoDibujo'), estado = $('manoEstado')
   const g = lienzo.getContext('2d')
   let hands = null, stream = null, corriendo = false, ocupado = false, planVisible = false
   let anterior = null, suave = { x: 0, y: 0 }, ultimoPan = 0
+  let pinza = null, tPinza = 0, ultimoZoom = 0     // pinza: 'indice' (acercar) o 'medio' (alejar)
 
   const activado = () => store.get('visor.mano') !== '0'          // activado por defecto
   const invertido = () => store.get('visor.manoInvertir') === '1'
@@ -96,13 +101,37 @@ export function initMano ({ $, getManager, store }) {
 
   function alResultado (r) {
     const lm = r.multiHandLandmarks && r.multiHandLandmarks[0]
-    dibujarMano(lm)
-    if (!lm) { anterior = null; ponerEstado('Abre la mano para mover'); return }
+    if (!lm) { dibujarMano(null); anterior = null; pinza = null; ponerEstado('Abre la mano para mover'); return }
     procesar(lm)
+    dibujarMano(lm)
   }
 
-  // Separado de alResultado para poder probarlo con puntos simulados.
-  function procesar (lm) {
+  // Pinza: la punta del pulgar (4) toca la punta del índice (8) o del medio (12).
+  // La distancia se mide en relación con el tamaño de la mano (muñeca a nudillo del medio),
+  // así funciona igual con la mano cerca o lejos de la cámara.
+  function detectarPinza (lm) {
+    const d = (a, b) => Math.hypot(lm[a].x - lm[b].x, lm[a].y - lm[b].y)
+    const tam = Math.max(d(0, 9), 1e-6)
+    const ri = d(4, 8) / tam, rm = d(4, 12) / tam
+    if (pinza === 'indice' && ri < PINZA_ABRIR) return 'indice'
+    if (pinza === 'medio' && rm < PINZA_ABRIR) return 'medio'
+    if (ri < PINZA_CERRAR && ri <= rm) return 'indice'
+    if (rm < PINZA_CERRAR) return 'medio'
+    return null
+  }
+
+  // Separado de alResultado para poder probarlo con puntos simulados. t: tiempo en ms (opcional, para pruebas).
+  function procesar (lm, t = performance.now()) {
+    const p = detectarPinza(lm)
+    if (p) {
+      anterior = null; suave = { x: 0, y: 0 }
+      const dt = pinza === p ? Math.min(150, Math.max(0, t - tPinza)) : 0
+      pinza = p; tPinza = t
+      if (dt > 0) hacerZoom(Math.pow(VELOCIDAD_ZOOM, (p === 'indice' ? 1 : -1) * dt / 1000))
+      ponerEstado(p === 'indice' ? '🤏 Acercando' : '🤏 Alejando', 'ok')
+      return
+    }
+    pinza = null
     if (!manoAbierta(lm)) { anterior = null; suave = { x: 0, y: 0 }; ponerEstado('✊ Pausa'); return }
     const c = [0, 5, 9, 13, 17].reduce((s, i) => ({ x: s.x + lm[i].x / 5, y: s.y + lm[i].y / 5 }), { x: 0, y: 0 })
     if (anterior) {
@@ -131,6 +160,18 @@ export function initMano ({ $, getManager, store }) {
     ultimoPan = performance.now()
   }
 
+  // factor > 1 acerca (se ve más grande), factor < 1 aleja. Centrado en el centro de la pantalla.
+  function hacerZoom (factor) {
+    const view = getManager()?.curView
+    const cam = view?.internalCamera
+    if (!view || !cam || !(factor > 0)) return
+    const w = (cam.right - cam.left) / cam.zoom / factor, h = (cam.top - cam.bottom) / cam.zoom / factor
+    const c = cam.position
+    view.zoomTo(new AcGeBox2d({ x: c.x - w / 2, y: c.y - h / 2 }, { x: c.x + w / 2, y: c.y + h / 2 }), 1)
+    view.isDirty = true
+    ultimoZoom = performance.now()
+  }
+
   const CONEXIONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12],
     [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]]
   function dibujarMano (lm) {
@@ -141,6 +182,11 @@ export function initMano ({ $, getManager, store }) {
     g.beginPath()
     for (const [a, b] of CONEXIONES) { g.moveTo(lm[a].x * W, lm[a].y * H); g.lineTo(lm[b].x * W, lm[b].y * H) }
     g.stroke()
+    if (pinza) {   // resalta los dos dedos que forman la pinza
+      const b = pinza === 'indice' ? 8 : 12
+      g.strokeStyle = pinza === 'indice' ? '#3ddc84' : '#ff7b7b'; g.lineWidth = 6
+      g.beginPath(); g.moveTo(lm[4].x * W, lm[4].y * H); g.lineTo(lm[b].x * W, lm[b].y * H); g.stroke()
+    }
   }
 
   // ---------- botón y ciclo de vida ----------
@@ -161,6 +207,6 @@ export function initMano ({ $, getManager, store }) {
       btn.hidden = !v
       v ? encender() : apagar()
     },
-    debug: { procesar, desplazar, manoAbierta, estado: () => ({ corriendo, ultimoPan }) }
+    debug: { procesar, desplazar, hacerZoom, detectarPinza, manoAbierta, estado: () => ({ corriendo, ultimoPan, ultimoZoom, pinza }) }
   }
 }
